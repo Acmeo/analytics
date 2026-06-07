@@ -42,6 +42,11 @@ def ensure_group(redis_client: redis.Redis, settings: Settings) -> None:
             raise
 
 
+def _is_nogroup(exc: redis.ResponseError) -> bool:
+    """redis-py has no dedicated exception type for NOGROUP; match by prefix."""
+    return str(exc).startswith("NOGROUP")
+
+
 @dataclass(frozen=True)
 class ConsumeStats:
     applied: int
@@ -86,6 +91,17 @@ def consume_once(
     redis_client: redis.Redis,
     settings: Settings,
 ) -> ConsumeStats:
+    """One pass of: drain pending messages, then read new messages.
+
+    NOGROUP self-heal: if the consumer group disappears at runtime
+    (Redis FLUSHALL, restart without persistence, failover to an empty
+    replica, manual XGROUP DESTROY), XREADGROUP raises a ResponseError
+    whose message starts with "NOGROUP". We catch it, recreate the
+    group via ``ensure_group`` (id 0, so we do not skip pending
+    messages), and return an empty pass; the next cycle reads with the
+    fresh group. Recreating from id 0 is safe because consumption is
+    idempotent (dedup by event_id).
+    """
     name = stream_name(settings)
     group = settings.consumer_group
     consumer = settings.consumer_name
@@ -93,13 +109,19 @@ def consume_once(
     stats = ConsumeStats(applied=0, duplicate=0)
 
     # Drain own pending entries first (id="0").
-    pending_response = redis_client.xreadgroup(
-        groupname=group,
-        consumername=consumer,
-        streams={name: "0"},
-        count=settings.batch_size,
-        block=None,
-    )
+    try:
+        pending_response = redis_client.xreadgroup(
+            groupname=group,
+            consumername=consumer,
+            streams={name: "0"},
+            count=settings.batch_size,
+            block=None,
+        )
+    except redis.ResponseError as exc:
+        if _is_nogroup(exc):
+            ensure_group(redis_client, settings)
+            return stats
+        raise
     pending = _flatten_response(pending_response)
     if pending:
         s = _process_messages(session_factory, redis_client, settings, pending)
@@ -109,13 +131,19 @@ def consume_once(
         )
 
     # Then read new messages (id=">").
-    new_response = redis_client.xreadgroup(
-        groupname=group,
-        consumername=consumer,
-        streams={name: ">"},
-        count=settings.batch_size,
-        block=settings.block_ms,
-    )
+    try:
+        new_response = redis_client.xreadgroup(
+            groupname=group,
+            consumername=consumer,
+            streams={name: ">"},
+            count=settings.batch_size,
+            block=settings.block_ms,
+        )
+    except redis.ResponseError as exc:
+        if _is_nogroup(exc):
+            ensure_group(redis_client, settings)
+            return stats
+        raise
     new_msgs = _flatten_response(new_response)
     if new_msgs:
         s = _process_messages(session_factory, redis_client, settings, new_msgs)

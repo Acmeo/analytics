@@ -135,3 +135,60 @@ def test_consume_once_deduplicates_on_redelivery(
         revenue = s.get(RevenueTotal, "singleton")
         assert revenue is not None
         assert revenue.total == Decimal("10.00")
+
+
+def test_consume_once_self_heals_when_group_destroyed_at_runtime(
+    session_factory: sessionmaker[Session], fr: fakeredis.FakeRedis
+) -> None:
+    """If the consumer group disappears mid-flight (FLUSHALL / failover /
+    XGROUP DESTROY), XREADGROUP raises NOGROUP. consume_once must not
+    propagate it: it recreates the group reactively and the next cycle
+    resumes consuming. The choice of id=0 in the recreation is what
+    allows new messages already in the stream to be picked up (rather
+    than being skipped with $); reprocessing is safe because dedup
+    by event_id keeps the projection idempotent.
+    """
+    settings = _settings()
+    redis_client = cast(redis_pkg.Redis, fr)
+    ensure_group(redis_client, settings)
+
+    destroyed = fr.xgroup_destroy(stream_name(settings), settings.consumer_group)
+    assert destroyed == 1
+
+    # First pass must self-heal: no exception, group recreated, nothing
+    # projected in this cycle.
+    stats = consume_once(session_factory, redis_client, settings)
+    assert stats.applied == 0
+    assert stats.duplicate == 0
+
+    groups = fr.xinfo_groups(stream_name(settings))
+    # xinfo_groups returns a list of dicts with str keys but bytes values.
+    assert any(g["name"] == settings.consumer_group.encode() for g in groups)
+
+    # Publish a fresh event AFTER recreation; the next pass must consume
+    # it and the counters / revenue must advance.
+    event_id = str(uuid4())
+    _publish(
+        fr,
+        settings,
+        event_id=event_id,
+        event_type="OrderConfirmed",
+        payload={
+            "order_id": "ord-heal",
+            "customer_id": "cust-1",
+            "total": "42.00",
+            "currency": "EUR",
+            "items": [{"product_id": "prod-x", "quantity": 1, "unit_price": "42.00"}],
+            "confirmed_at": "2026-06-05T12:00:00+00:00",
+        },
+    )
+
+    stats = consume_once(session_factory, redis_client, settings)
+    assert stats.applied == 1
+    with session_factory() as s:
+        counter = s.get(EventCounter, "OrderConfirmed")
+        assert counter is not None
+        assert counter.count == 1
+        revenue = s.get(RevenueTotal, "singleton")
+        assert revenue is not None
+        assert revenue.total == Decimal("42.00")
