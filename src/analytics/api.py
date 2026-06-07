@@ -85,6 +85,9 @@ def get_metrics(session: SessionDep) -> dict[str, Any]:
     }
 
 
+@app.get("/health")
 @app.get("/v1/health")
 def health() -> dict[str, str]:
+    """Liveness probe. No DB access. Exposed under both `/health`
+    (docker-compose healthcheck target) and `/v1/health`."""
     return {"status": "ok"}
