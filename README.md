@@ -8,10 +8,52 @@ Stream and projects events into aggregate metrics:
 - confirmed-order revenue total: sum of `total` across `OrderConfirmed`
   payloads, parsed as `Decimal` (never `float`)
 
-This service is **not** a totality of its own: it is a *projection* of
-Sales' decisions. Its state is a function of the *set* of `event_id`s
-it has seen, not of how many times each was delivered. That is the
-read-side mirror of the write-side `Idempotency-Key` pattern.
+In a real e-commerce, `analytics` is its own attributive totality
+(dashboards, reporting, recommendations, ML pipelines, its own consistency
+model — eventual, aggregated — and its own stack). **This repository
+implements only the projection slice needed to make the `place_order` flow
+demonstrable end-to-end** — the rest is out of scope of the reference. The
+state of the projection that *is* implemented is a function of the *set* of
+`event_id`s it has seen, not of how many times each was delivered.
+
+## About this reference
+
+This repository is part of a reference implementation accompanying a
+six-article series on distributed systems architecture by Alberto Casado
+Martin. The series argues that most distributed systems are *attributive
+totalities* — their parts only acquire meaning in relation to the whole — and
+that the canonical microservices reparto routinely confuses them with
+*distributive totalities* (sets of independent peers). The full list of
+articles is at the bottom of this README; the fifth and sixth articles in
+particular give the framing for the boundary mechanics this repo exhibits.
+
+### Where this repo sits in that frame
+
+`analytics` is its **own attributive totality** when analyzed on its own
+terms. From the cut of the e-commerce as a whole, it is a **formal part** —
+constitutive of the e-commerce's identity, not a third-party we determine
+from outside. It lives downstream of Sales: Sales publishes domain events to
+the broker at the boundary with notifications and analytics; this repo
+consumes that boundary.
+
+That boundary is the canonical example the sixth article points to:
+*"where Sales publishes to another totality — across the broker, to
+notifications and analytics — the consumers deduplicate by event id, so an
+event delivered twice is projected once."* The deduplication-by-`event_id`
+pattern implemented here is the read-side mirror of the write-side
+`Idempotency-Key` pattern in the payment/shipping fakes. Both are the
+**same mechanism in two directions**: at-least-once delivery on the wire,
+exactly-once *effect* in the projected state. Counters and the revenue
+aggregate move strictly with the set of `event_id`s seen, not with the
+number of redeliveries; that is what makes the projection well-defined under
+at-least-once delivery.
+
+The self-healing behaviour the consumer exhibits when it loses its place in
+the stream is a corollary of the same idempotency: rebuilding from the start
+and re-reading already-seen events is safe precisely because the projection
+is `event_id`-deduplicated. The property that lets the system tolerate
+at-least-once delivery is the same property that lets the boundary itself
+survive losing its bookkeeping.
 
 ## Stream contract
 
@@ -85,3 +127,15 @@ uv run ruff check .
 uv run mypy src
 uv run pytest
 ```
+
+## Article series
+
+URLs will be filled in once each article is published; placeholders below are
+search-and-replaceable.
+
+1. [The Illusion of Microservices Independence](TODO-article-1-url)
+2. [Is Going Back to Monoliths Really the Solution?](TODO-article-2-url)
+3. [The Forgotten Transition: From Analysis to Design, in a Field That Stopped Asking](TODO-article-3-url)
+4. [The Illusion of Method: How Domain-Driven Design Hides the Question It Claims to Answer](TODO-article-4-url)
+5. [Place Order: Anatomy of a Bad Cut](TODO-article-5-url)
+6. [Place Order: A Cut That Holds](TODO-article-6-url)
