@@ -1,8 +1,8 @@
 """initial
 
-Revision ID: 20260605_0000
+Revision ID: 20260605_2000
 Revises:
-Create Date: 2026-06-05 00:00:00.000000
+Create Date: 2026-06-05 20:00:00.000000
 
 """
 from collections.abc import Sequence
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 # revision identifiers, used by Alembic.
-revision: str = "20260605_0000"
+revision: str = "20260605_2000"
 down_revision: str | Sequence[str] | None = None
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
